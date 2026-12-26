@@ -40,6 +40,45 @@ priv struct EventListenerRecord {
     removed: bool = false
 }
 
+/// A listener as developer tools show it.
+pub struct ListenerInfo {
+    pub name: str
+    pub callback: js.Value
+    pub capture: bool
+    pub once: bool
+    pub passive: bool
+}
+
+/// What listens on `r`, as in Chrome with capturing ones first and those for the same event together.
+pub fn target_listeners(mut rt: js.Runtime, r: Ref) -> Vec<ListenerInfo> {
+    let out: Vec<ListenerInfo> = []
+    // Those of the markup join the list when something first needs them. The body's can belong to the window.
+    let from = if r == WINDOW { rt.host.doc.find(rt.host.doc.root, base.atom.BODY) } else { r.as_node() }
+    if from.is_some() && rt.host.doc.at(from).kind is .Element {
+        let marked: Vec<str> = []
+        for a in rt.host.doc.at(from).attrs {
+            let name = rt.host.doc.atoms.text(a.name)
+            if name.starts_with("on") { marked.push(base.own(name[2..])) }
+        }
+        for name in marked { sync_handler(mut rt, r, name) }
+    }
+    let .Some(i) = rt.host.events.index.lookup(event_key(r)) else { return out }
+    let waiting: Vec<str> = []
+    for l in rt.host.events.lists[i] { if !l.removed && l.handler && l.callback.is_empty() { waiting.push(l.name.clone()) } }
+    for name in waiting {
+        let back = page_world(mut rt)
+        let _ = event_handler_get(mut rt, r, name)
+        rt.realm = back
+    }
+    let names: Vec<str> = []
+    for l in rt.host.events.lists[i] { if !l.removed && !names.contains(l.name) { names.push(l.name.clone()) } }
+    for capture in [true, false] { for name in names { for l in rt.host.events.lists[i] {
+        if l.removed || l.capture != capture || l.name != name || !l.callback.is_object() { continue }
+        out.push(ListenerInfo { name: if l.handler { base.own(handler_event(l.name)) } else { l.name.clone() }, callback: l.callback, capture: l.capture, once: l.once, passive: l.passive })
+    } } }
+    out
+}
+
 priv fn event_key(r: Ref) -> u64 { (r.cls.to_u64() << 32) | r.ix.to_u64() }
 
 pub fn target_trace(h: Host, r: Ref, mut m: Trace) {

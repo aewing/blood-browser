@@ -478,6 +478,46 @@ priv fn call_function(mut c: Cdp, mut p: web.Page, session: u32, id: i64, v: std
     match r { .Ok(x) => x.clone(), .Err(e) => fail CdpError { code: e.code, message: e.message.clone() } }
 }
 
+/// The listeners of an event target, without those of what is inside it. Where a function starts isn't known here.
+priv fn event_listeners(mut c: Cdp, mut p: web.Page, v: std.json.Value) -> str fails { CdpError } {
+    if j_num(v, "depth", 1.0) != 1.0 { fail cdp_fail("Only a depth of 1 is supported") }
+    let r = find_object(c, j_str(v, "objectId"))?
+    let h = open_context(c, mut p, r.ctx)?
+    let held = p.runtimes[h.ix].rooted(r.root)
+    if web.far_node(p.runtimes[h.ix], held).is_some() {
+        p.close_heap(h)
+        fail cdp_fail("The node belongs to another frame")
+    }
+    let b = Book { next: c.next_object, made: [] }
+    let out: Vec<str> = []
+    let target = web.unwrap(p.runtimes[h.ix], held)
+    if !target.is_none() {
+        // Making remote objects can collect garbage, and a listener may be gone from the page by then.
+        let found = web.target_listeners(mut p.runtimes[h.ix], target)
+        let roots: Vec<js.Root> = []
+        for l in found { roots.push(p.runtimes[h.ix].root(l.callback)) }
+        for l in found {
+            // Of an object with `handleEvent`, that is the function.
+            let call = l.callback
+            if !p.runtimes[h.ix].is_callable(call) {
+                call = p.runtimes[h.ix].get_str(call, "handleEvent") catch { js.Throw { .. } => js.UNDEFINED }
+                if !p.runtimes[h.ix].is_callable(call) { continue }
+            }
+            // Chrome leaves the functions out if there is no group to release them with.
+            let handler = if r.group == "" { "" } else {
+                let made = remote(mut p.runtimes[h.ix], call, r.ctx, mut b)
+                let given = remote(mut p.runtimes[h.ix], l.callback, r.ctx, mut b)
+                ",\"handler\":$made,\"originalHandler\":$given"
+            }
+            out.push("{\"type\":${q(l.name)},\"useCapture\":${l.capture},\"passive\":${l.passive},\"once\":${l.once},\"scriptId\":\"0\",\"lineNumber\":0,\"columnNumber\":0$handler}")
+        }
+        for x in roots { p.runtimes[h.ix].unroot(x) }
+    }
+    p.close_heap(h)
+    c.keep(b, r.doc, r.ctx, r.group)
+    "{\"listeners\":[${std.text.join(out, ",")}]}"
+}
+
 priv fn get_properties(mut c: Cdp, mut p: web.Page, v: std.json.Value) -> str fails { CdpError } {
     let r = find_object(c, j_str(v, "objectId"))?
     let own = j_bool(v, "ownProperties", false)

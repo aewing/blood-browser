@@ -431,3 +431,35 @@ t('an isolated world can navigate a fragment without a page-world navigation obj
     eq((await p.send('Runtime.evaluate', { expression: 'pageNavigations' })).result.value, method === 'back' ? 1 : method === 'forward' ? 2 : 3);
   }
 });
+
+t('event listeners of a node and of the window', async ({ cdp, eq }) => {
+  const p = await cdp.page();
+  const of = async expression => {
+    const { result } = await p.send('Runtime.evaluate', { expression, objectGroup: 'g' });
+    const { listeners } = await p.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+    return listeners.map(l => [l.type, l.useCapture, l.passive, l.once, l.handler.type]).sort();
+  };
+  await p.send('Runtime.evaluate', { expression: `
+    document.body.innerHTML = '<button onclick="void 0">x</button><p></p>';
+    document.body.setAttribute('onoffline', 'void 0');
+    globalThis.b = document.querySelector('button');
+    globalThis.gone = () => {};
+    b.addEventListener('keydown', () => {}, { capture: true, once: true });
+    b.addEventListener('wheel', { handleEvent() {} }, { passive: true });
+    b.addEventListener('blur', gone); b.removeEventListener('blur', gone);
+    b.onfocus = () => {}; b.onfocus = null;
+    addEventListener('resize', () => {});` });
+  eq(await of('b'), [['click', false, false, false, 'function'], ['keydown', true, false, true, 'function'], ['wheel', false, true, false, 'function']]);
+  eq(await of('window'), [['offline', false, false, false, 'function'], ['resize', false, false, false, 'function']]);
+  eq(await of('document.querySelector("p")'), []);
+  eq(await of('({})'), []);
+  // The handler is a live object.
+  const { result } = await p.send('Runtime.evaluate', { expression: 'b', objectGroup: 'g' });
+  const { listeners } = await p.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+  const said = await p.send('Runtime.callFunctionOn', { objectId: listeners[0].handler.objectId, functionDeclaration: 'function() { return typeof this }', returnByValue: true });
+  eq(said.result.value, 'function');
+  // Without a group to release them with, the functions are left out.
+  const loose = await p.send('Runtime.evaluate', { expression: 'b' });
+  const without = await p.send('DOMDebugger.getEventListeners', { objectId: loose.result.objectId });
+  eq(without.listeners.map(l => ['handler' in l, l.type]).sort(), [[false, 'click'], [false, 'keydown'], [false, 'wheel']]);
+});
