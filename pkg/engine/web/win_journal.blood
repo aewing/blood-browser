@@ -214,9 +214,6 @@ pub fn restore_history_form_state(mut h: Host) {
     restore_form_state(mut h, form)
 }
 
-/// How a document came to be shown, for `navigation.activation`.
-priv struct Came { how: Arrival, from: Option<Showing> = .None }
-
 pub struct Journal {
     /// Where each context began: before any step of its own.
     first: Vec<Showing> = []
@@ -322,16 +319,20 @@ priv fn journal_arrive(mut h: Host, doc: u32, how: Arrival, from: str, blank: bo
         let to = e.scroll
         h.view_at(doc) { v => v.scroll_due = .Some(to) }
         j.set_entry(move now)
-        h.came.insert(context, Came { how, from: .None })
+        h.view_at(doc) { v => { v.activated_by = how; v.activation_from.clear() } }
     } else {
         let share = j.fresh_share()
         let e = Showing { context, url: base.own(url), doc, share, text: text.clone() }
         if move (std.mem.take(mut h.carry)) is .Some(c) && c.0 == context { e.kept = .Some(move c.1) }
         let instead = old.is_none() || blank || how is .Replace | .Reload | .Traverse || (how is .Auto && from == url)
-        // navigation.activation needs entry metadata, not a second upload.
-        let before: Option<Showing> = if !blank && old is .Some(x) && same_origin_url(x.url, url) { let prev = x.clone(); prev.sent = .None; .Some(move prev) } else { .None }
-
-        h.came.insert(context, Came { how: if instead { .Replace } else { .Push }, from: move before })
+        h.view_at(doc) { v => {
+            v.activated_by = if instead { .Replace } else { .Push }
+            v.activation_from.clear()
+            // Activation needs only public entry metadata, never another copy of the upload.
+            if !blank && old is .Some(x) && same_origin_url(x.url, url) {
+                v.activation_from.push(Showing { context, doc: x.doc, url: x.url.clone(), key: x.key.clone(), id: x.id.clone(), kept: x.kept.clone() })
+            }
+        } }
         if old.is_none() || blank || how is .Replace | .Reload | .Traverse || (how is .Auto && from == url) { j.set_entry(move e) } else { j.push_entry(move e) }
     }
     put_journal(mut h, doc, move j)
